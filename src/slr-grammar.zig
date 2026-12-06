@@ -624,7 +624,7 @@ pub fn Grammar(comptime Variable: type, comptime Terminal: type) type {
             // variable. Each row represents a grammar variable, and each column
             // represents an e-NFA state (only the states stored in
             // rule_first_state_map are considered).
-            var closure_table = utils.Slice2d([]bool).init(
+            var closure_table = utils.Slice2d(bool, false).init(
                 try allocator.alloc(bool, self.getVariableCount() * self.ruleCount()),
                 self.ruleCount(),
             );
@@ -758,12 +758,12 @@ pub fn Grammar(comptime Variable: type, comptime Terminal: type) type {
             return builder.build();
         }
 
-        /// Caller must free the returned slice.
+        /// Caller must free the underlying slice of the returned Slice2d.
         fn computeFirstSet(
             self: GrammarType,
             allocator: std.mem.Allocator,
-        ) ![]bool {
-            var first_set_table = utils.Slice2d([]bool).init(
+        ) !utils.Slice2d(bool, false) {
+            var first_set_table = utils.Slice2d(bool, false).init(
                 try allocator.alloc(
                     bool,
                     self.getVariableCount() * self.getTerminalCount(),
@@ -782,53 +782,50 @@ pub fn Grammar(comptime Variable: type, comptime Terminal: type) type {
                     const rule_id = nfa_view.ruleIdFromStateId(nfa_state_id);
                     const first_symbol_id = self.getRule(rule_id).rhs[0];
                     switch (self.getSymbol(first_symbol_id)) {
-                        .terminal => |t_index|
-                            first_set_table.row(v_idx)[@intFromEnum(t_index)] = true,
+                        .terminal => |t_index| first_set_table.row(v_idx)[@intFromEnum(t_index)] = true,
                         .variable => {},
                     }
                 }
             }
 
-            return first_set_table.slice;
+            return first_set_table;
         }
 
         /// Computes the FIRST set for the grammar as a table. Each row
-        /// represents a grammar variable, each column a grammar symbol (a
-        /// column for each terminal first, followed by a column for each
-        /// variable). If row x, column y is true, then
-        /// if y < self.getTerminalCount(), the *terminal* with ID y is in
-        ///   the FIRST set of the variable with ID x;
-        /// otherwise, the *variable* with ID (self.getTerminalCount() - y) is
-        ///   in the FIRST set of the variable with ID x.
+        /// represents a grammar variable, each column a grammar terminal. If
+        /// row x, column y is true, then the y'th terminal is in the x'th
+        /// variable's FIRST set.
         ///
-        /// The returned slice should be interpreted as a row-wise 2D array as
-        /// described above. Caller must free.
+        /// Caller must free the underlying slice of the returned Slice2d.
         ///
         /// NOTE: $ (END character) can never be first
-        pub fn getFirstSet(self: GrammarType, allocator: std.mem.Allocator) ![]bool {
+        pub fn getFirstSet(self: GrammarType, allocator: std.mem.Allocator) !utils.Slice2d(bool, false) {
             return self.computeFirstSet(allocator);
         }
 
         /// Comptime version of `getFirstSet()`, no dynamic allocation needed.
-        pub fn getFirstSetComptime(comptime self: GrammarType) []bool {
+        /// The underlying slice of the returned Slice2d is allocated
+        /// statically; do not try to free it.
+        pub fn getFirstSetComptime(comptime self: GrammarType) utils.Slice2d(bool, false) {
             comptime return self.computeFirstSet(comptime_allocator.comptime_allocator) catch unreachable;
         }
 
-        /// Caller must provide buffers with the necessary room:
-        /// * `follow_set: [self.getVariableCount() * self.getTerminalCount()]bool`
-        ///
-        /// Caller must also provide a **populated** `first_set` table.
-        ///
-        /// `follow_set` is populated with the resulting table, the other buffers
-        /// can be freed immediately if they were dynamically allocated.
+        /// Caller must free the underlying slice of the returned Slice2d.
         fn computeFollowSet(
             self: GrammarType,
-            follow_set: utils.Slice2d([]bool),
-            first_set: utils.Slice2d([]const bool),
-        ) void {
-            std.debug.assert(follow_set.slice.len >= self.getVariableCount() * self.getTerminalCount());
+            allocator: std.mem.Allocator,
+            first_set: utils.Slice2d(bool, true),
+        ) !utils.Slice2d(bool, false) {
             std.debug.assert(first_set.slice.len >= self.getVariableCount() * self.getTerminalCount());
 
+            var follow_set = utils.Slice2d(bool, false).init(
+                try allocator.alloc(
+                    bool,
+                    self.getVariableCount() * self.getTerminalCount(),
+                ),
+                self.getTerminalCount(),
+            );
+            errdefer allocator.free(follow_set);
             @memset(follow_set.slice, false);
 
             // Initialize FOLLOW(startsymbol) to include the end terminal.
@@ -844,12 +841,11 @@ pub fn Grammar(comptime Variable: type, comptime Terminal: type) type {
                     switch (self.getSymbol(symbol_id)) {
                         .terminal => continue,
                         .variable => |v_index| switch (self.getSymbol(next_symbol_id)) {
-                            .terminal => |next_t_index|
-                                follow_set.row(@intFromEnum(v_index))[@intFromEnum(next_t_index)] = true,
+                            .terminal => |next_t_index| follow_set.row(@intFromEnum(v_index))[@intFromEnum(next_t_index)] = true,
                             // TODO: first set is now different row length, should add a check for this in sliceUnion!!!
                             .variable => |next_v_index| utils.sliceUnion(
                                 follow_set.row(@intFromEnum(v_index)),
-                                first_set.row(@intFromEnum(next_v_index))
+                                first_set.row(@intFromEnum(next_v_index)),
                             ),
                         },
                     }
@@ -866,10 +862,12 @@ pub fn Grammar(comptime Variable: type, comptime Terminal: type) type {
                     .variable => |v_index| utils.rowUnion(
                         follow_set,
                         @intFromEnum(v_index),
-                        @intFromEnum(rule.lhs)
+                        @intFromEnum(rule.lhs),
                     ),
                 }
             }
+
+            return follow_set;
         }
 
         /// Computes the FOLLOW set for the grammar as a table. Each row
@@ -877,34 +875,33 @@ pub fn Grammar(comptime Variable: type, comptime Terminal: type) type {
         /// row x, column y is true, then the y'th terminal is in the x'th
         /// variable's FOLLOW set.
         ///
-        /// The returned slice should be interpreted as a row-wise 2D array as
-        /// described above. Caller must free.
+        /// Caller must free the underlying slice of the returned SLice2d.
         ///
-        /// NOTE: Assumes $ is last terminal symbol ID and S' is the first
+        /// NOTE: Assumes $ is the last terminal symbol ID and S' is the first
         ///       symbol ID (0). FOLLOW(S') will be initialized to {$}, which
         ///       will then be propogated as needed.
-        pub fn getFollowSet(self: GrammarType, allocator: std.mem.Allocator, first_set: utils.Slice2d([]const bool)) ![]bool {
-            const follow_set_buffer = try allocator.alloc(bool, self.getVariableCount() * self.getTerminalCount());
-            errdefer allocator.free(follow_set_buffer);
-
-            self.computeFollowSet(
-                utils.Slice2d([]bool).init(follow_set_buffer, self.getTerminalCount()),
+        pub fn getFollowSet(
+            self: GrammarType,
+            allocator: std.mem.Allocator,
+            first_set: utils.Slice2d(bool, true),
+        ) !utils.Slice2d(bool, false) {
+            return self.computeFollowSet(
+                allocator,
                 first_set,
             );
-            return follow_set_buffer;
         }
 
         /// Comptime version of `getFollowSet()`, no dynamic allocation needed.
-        pub fn getFollowSetComptime(comptime self: GrammarType, first_set: utils.Slice2d([]const bool)) [self.getVariableCount() * self.getTerminalCount()]bool {
-            comptime {
-                var follow_set_buffer: [self.getVariableCount() * self.getTerminalCount()]bool = undefined;
-
-                self.computeFollowSet(
-                    utils.Slice2d([]bool).init(&follow_set_buffer, self.getTerminalCount()),
-                    first_set,
-                );
-                return follow_set_buffer;
-            }
+        /// The underlying slice of the returned Slice2d is allocated
+        /// statically; do not try to free it.
+        pub fn getFollowSetComptime(
+            comptime self: GrammarType,
+            first_set: utils.Slice2d(bool, true),
+        ) utils.Slice2d(bool, false) {
+            comptime return self.computeFollowSet(
+                comptime_allocator.comptime_allocator,
+                first_set,
+            ) catch unreachable;
         }
     };
 }
@@ -1198,8 +1195,8 @@ test "epsilonClosures [custom5]" {
     // B -> (12) q
     const expected_closures = enumCast(G.NfaView.StateId, &[_]G.NfaView.StateInt{
         0, 2, 6, 9, 12, // S
-        2, 6, 9, 12,    // A
-        2, 6, 9, 12,    // B
+        2, 6, 9, 12, // A
+        2, 6, 9, 12, // B
     });
 
     try std.testing.expectEqualSlices(G.NfaView.StateId, &expected_closures, closures.data);
@@ -1230,7 +1227,7 @@ test "firsts_and_follows [grammar1.0]" {
     var allocator = std.testing.allocator;
 
     const first_set = try grammar.getFirstSet(allocator);
-    defer allocator.free(first_set);
+    defer allocator.free(first_set.slice);
 
     const first_set_comptime = comptime grammar.getFirstSetComptime();
 
@@ -1239,17 +1236,17 @@ test "firsts_and_follows [grammar1.0]" {
         true, true, true, false, false, false, false, false, false,
     };
 
-    try std.testing.expectEqualSlices(bool, &expected_firsts, first_set);
-    comptime try std.testing.expectEqualSlices(bool, &expected_firsts, first_set_comptime);
+    try std.testing.expectEqualSlices(bool, &expected_firsts, first_set.slice);
+    comptime try std.testing.expectEqualSlices(bool, &expected_firsts, first_set_comptime.slice);
 
     const follow_set = try grammar.getFollowSet(
         allocator,
-        utils.Slice2d([]const bool).init(first_set, grammar.getSymbolCount()),
+        first_set.constify(),
     );
-    defer allocator.free(follow_set);
+    defer allocator.free(follow_set.slice);
 
     const follow_set_comptime = comptime grammar.getFollowSetComptime(
-        utils.Slice2d([]const bool).init(first_set_comptime, grammar.getSymbolCount()),
+        first_set_comptime.constify(),
     );
 
     const expected_follow = [_]bool{
@@ -1257,8 +1254,8 @@ test "firsts_and_follows [grammar1.0]" {
         false, false, false, true,  true,  true,  true,  true,  true,
     };
 
-    try std.testing.expectEqualSlices(bool, &expected_follow, follow_set);
-    try std.testing.expectEqualSlices(bool, &expected_follow, &follow_set_comptime);
+    try std.testing.expectEqualSlices(bool, &expected_follow, follow_set.slice);
+    comptime try std.testing.expectEqualSlices(bool, &expected_follow, follow_set_comptime.slice);
 }
 
 test "firsts_and_follows [grammar2.2]" {
@@ -1311,7 +1308,7 @@ test "firsts_and_follows [grammar2.2]" {
     var allocator = std.testing.allocator;
 
     const first_set = try grammar.getFirstSet(allocator);
-    defer allocator.free(first_set);
+    defer allocator.free(first_set.slice);
 
     const first_set_comptime = comptime grammar.getFirstSetComptime();
 
@@ -1323,17 +1320,17 @@ test "firsts_and_follows [grammar2.2]" {
         false, false, false, false, true,  true, false, true, false,
         false, false, false, false, false, true, false, true, false,
     };
-    try std.testing.expectEqualSlices(bool, &expected_firsts, first_set);
-    comptime try std.testing.expectEqualSlices(bool, &expected_firsts, first_set_comptime);
+    try std.testing.expectEqualSlices(bool, &expected_firsts, first_set.slice);
+    comptime try std.testing.expectEqualSlices(bool, &expected_firsts, first_set_comptime.slice);
 
     const follow_set = try grammar.getFollowSet(
         allocator,
-        utils.Slice2d([]const bool).init(first_set, grammar.getSymbolCount()),
+        first_set.constify(),
     );
-    defer allocator.free(follow_set);
+    defer allocator.free(follow_set.slice);
 
     const follow_set_comptime = comptime grammar.getFollowSetComptime(
-        utils.Slice2d([]const bool).init(first_set_comptime, grammar.getSymbolCount()),
+        first_set_comptime.constify(),
     );
 
     const expected_follow = [_]bool{
@@ -1344,8 +1341,8 @@ test "firsts_and_follows [grammar2.2]" {
         true,  true,  true,  true,  false, false, true,  false, true,
         true,  true,  true,  true,  false, false, true,  false, true,
     };
-    try std.testing.expectEqualSlices(bool, &expected_follow, follow_set);
-    try std.testing.expectEqualSlices(bool, &expected_follow, &follow_set_comptime);
+    try std.testing.expectEqualSlices(bool, &expected_follow, follow_set.slice);
+    comptime try std.testing.expectEqualSlices(bool, &expected_follow, follow_set_comptime.slice);
 }
 
 fn followTableFromTuples(
@@ -1356,7 +1353,10 @@ fn followTableFromTuples(
 ) [grammar.getVariableCount() * grammar.getTerminalCount()]bool {
     comptime {
         var follow_set = [_]bool{false} ** (grammar.getVariableCount() * grammar.getTerminalCount());
-        var follow_set_2d_view = utils.Slice2d([]bool).init(&follow_set, grammar.getTerminalCount());
+        var follow_set_2d_view = utils.Slice2d(bool, false).init(
+            &follow_set,
+            grammar.getTerminalCount(),
+        );
 
         for (tuples) |tuple| {
             const variable = tuple.@"0";
@@ -1436,7 +1436,7 @@ test "first_and_follows [custom1]" {
     var allocator = std.testing.allocator;
 
     const first_set = try grammar.getFirstSet(allocator);
-    defer allocator.free(first_set);
+    defer allocator.free(first_set.slice);
 
     const first_set_comptime = comptime grammar.getFirstSetComptime();
 
@@ -1452,8 +1452,8 @@ test "first_and_follows [custom1]" {
     );
     // TODO: how to make comptime tests fail nicer (avoid compile error, or
     //       make more descriptive)
-    try std.testing.expectEqualSlices(bool, &expected_first_set, first_set);
-    comptime try std.testing.expectEqualSlices(bool, &expected_first_set, first_set_comptime);
+    try std.testing.expectEqualSlices(bool, &expected_first_set, first_set.slice);
+    comptime try std.testing.expectEqualSlices(bool, &expected_first_set, first_set_comptime.slice);
 }
 
 test "first_and_follows [custom2]" {
@@ -1489,7 +1489,7 @@ test "first_and_follows [custom2]" {
     var allocator = std.testing.allocator;
 
     const first_set = try grammar.getFirstSet(allocator);
-    defer allocator.free(first_set);
+    defer allocator.free(first_set.slice);
 
     const first_set_comptime = comptime grammar.getFirstSetComptime();
 
@@ -1508,8 +1508,8 @@ test "first_and_follows [custom2]" {
     );
     // zig fmt: on
 
-    try std.testing.expectEqualSlices(bool, &expected_first_set, first_set);
-    comptime try std.testing.expectEqualSlices(bool, &expected_first_set, first_set_comptime);
+    try std.testing.expectEqualSlices(bool, &expected_first_set, first_set.slice);
+    comptime try std.testing.expectEqualSlices(bool, &expected_first_set, first_set_comptime.slice);
 }
 
 test "first_and_follows [custom3]" {
@@ -1547,7 +1547,7 @@ test "first_and_follows [custom3]" {
     var allocator = std.testing.allocator;
 
     const first_set = try grammar.getFirstSet(allocator);
-    defer allocator.free(first_set);
+    defer allocator.free(first_set.slice);
 
     const first_set_comptime = comptime grammar.getFirstSetComptime();
 
@@ -1567,8 +1567,8 @@ test "first_and_follows [custom3]" {
     );
     // zig fmt: on
 
-    try std.testing.expectEqualSlices(bool, &expected_first_set, first_set);
-    comptime try std.testing.expectEqualSlices(bool, &expected_first_set, first_set_comptime);
+    try std.testing.expectEqualSlices(bool, &expected_first_set, first_set.slice);
+    comptime try std.testing.expectEqualSlices(bool, &expected_first_set, first_set_comptime.slice);
 }
 
 test "first_and_follows [custom4]" {
@@ -1605,7 +1605,7 @@ test "first_and_follows [custom4]" {
     var allocator = std.testing.allocator;
 
     const first_set = try grammar.getFirstSet(allocator);
-    defer allocator.free(first_set);
+    defer allocator.free(first_set.slice);
 
     const first_set_comptime = comptime grammar.getFirstSetComptime();
 
@@ -1625,8 +1625,8 @@ test "first_and_follows [custom4]" {
     );
     // zig fmt: on
 
-    try std.testing.expectEqualSlices(bool, &expected_first_set, first_set);
-    comptime try std.testing.expectEqualSlices(bool, &expected_first_set, first_set_comptime);
+    try std.testing.expectEqualSlices(bool, &expected_first_set, first_set.slice);
+    comptime try std.testing.expectEqualSlices(bool, &expected_first_set, first_set_comptime.slice);
 }
 
 test "first_and_follows [custom5]" {
@@ -1657,21 +1657,23 @@ test "first_and_follows [custom5]" {
     var allocator = std.testing.allocator;
 
     const first_set = try grammar.getFirstSet(allocator);
-    defer allocator.free(first_set);
+    defer allocator.free(first_set.slice);
 
     const first_set_comptime = comptime grammar.getFirstSetComptime();
 
+    // zig fmt: off
     const expected_first_set = comptime followTableFromTuples(
         .{
-            .{ V("S"), .{ T("q"), } },
-            .{ V("A"), .{ T("q"), } }, //TODO: does internal trailing commas get rid of need for zig fmt off?
-            .{ V("B"), .{ T("q"), } },
+            .{ V("S"), .{ T("q") } },
+            .{ V("A"), .{ T("q") } },
+            .{ V("B"), .{ T("q") } },
         },
         TestVariable,
         TestTerminal,
         grammar,
     );
+    // zig fmt: on
 
-    try std.testing.expectEqualSlices(bool, &expected_first_set, first_set);
-    comptime try std.testing.expectEqualSlices(bool, &expected_first_set, first_set_comptime);
+    try std.testing.expectEqualSlices(bool, &expected_first_set, first_set.slice);
+    comptime try std.testing.expectEqualSlices(bool, &expected_first_set, first_set_comptime.slice);
 }

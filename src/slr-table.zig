@@ -27,7 +27,7 @@ pub fn ParseTable(comptime Variable: type, comptime Terminal: type) type {
         pub const RowInt = usize;
 
         grammar: GrammarType,
-        table: utils.Slice2d([]Action), // TODO add const back
+        table: utils.Slice2d(Action, false), // TODO add const back
 
         pub fn init(allocator: std.mem.Allocator, grammar: GrammarType) !Self {
             return Self{
@@ -101,7 +101,7 @@ pub fn ParseTable(comptime Variable: type, comptime Terminal: type) type {
         fn generateTable(
             allocator: std.mem.Allocator,
             grammar: GrammarType,
-        ) !utils.Slice2d([]Action) {
+        ) !utils.Slice2d(Action, false) {
             var closures = try grammar.computeEpsilonClosures(allocator);
             defer closures.deinit(allocator);
 
@@ -239,14 +239,10 @@ pub fn ParseTable(comptime Variable: type, comptime Terminal: type) type {
             // Now that states are populated, we populate reductions
             // TODO: we already have closures, should probably be able to pass in
             const first_set = try grammar.getFirstSet(allocator);
-            defer allocator.free(first_set);
-            const follow_set = utils.Slice2d([]const bool).init(
-                try grammar.getFollowSet(
-                    allocator,
-                    // TODO : I shouldnt have to do this here
-                    utils.Slice2d([]const bool).init(first_set, grammar.getSymbolCount()),
-                ),
-                grammar.getTerminalCount(),
+            defer allocator.free(first_set.slice);
+            const follow_set = try grammar.getFollowSet(
+                allocator,
+                first_set.constify(),
             );
             defer allocator.free(follow_set.slice);
 
@@ -278,7 +274,7 @@ pub fn ParseTable(comptime Variable: type, comptime Terminal: type) type {
                 }
             }
 
-            var parse_table_final = utils.Slice2d([]Action).init(
+            var parse_table_final = utils.Slice2d(Action, false).init(
                 try allocator.alloc(Action, parse_table.items.len * grammar.getSymbolCount()),
                 grammar.getSymbolCount(),
             );

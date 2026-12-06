@@ -138,13 +138,8 @@ pub fn RaggedArray(comptime T: type, comptime reverse_indexed: bool) type {
     };
 }
 
-pub fn Slice2d(comptime SliceType: type) type {
-    comptime {
-        const info = @typeInfo(SliceType);
-        if (info != .pointer or info.pointer.size != .slice) {
-            @compileError("Slice2d requires a slice type, got " ++ @typeName(SliceType));
-        }
-    }
+pub fn Slice2d(comptime T: type, comptime is_const: bool) type {
+    const SliceType = if (is_const) []const T else []T;
 
     return struct {
         const Self = @This();
@@ -177,6 +172,14 @@ pub fn Slice2d(comptime SliceType: type) type {
             };
         }
 
+        pub fn constify(self: Self) Slice2d(T, true) {
+            if (is_const) {
+                return self;
+            } else {
+                return Slice2d(T, true).init(self.slice, self.row_length);
+            }
+        }
+
         pub fn row(self: Self, r: usize) SliceType {
             const start = r * self.row_length;
             const end = start + self.row_length;
@@ -205,6 +208,6 @@ pub fn sliceUnion(dest: []bool, src: []const bool) void {
 }
 
 /// See `sliceUnion`
-pub fn rowUnion(data: Slice2d([]bool), row_dest: usize, row_src: usize) void {
+pub fn rowUnion(data: Slice2d(bool, false), row_dest: usize, row_src: usize) void {
     sliceUnion(data.row(row_dest), data.row(row_src));
 }
