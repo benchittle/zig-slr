@@ -14,6 +14,7 @@ pub fn RaggedArray(comptime T: type, comptime reverse_indexed: bool) type {
             row_offsets: []usize,
             next_data_index: usize,
             next_row: usize,
+            // TODO: drop this if I'm not using it next time I modify this type
             index_to_row_map: IndexToRowMapMut,
 
             pub fn initWithCapacity(allocator: std.mem.Allocator, size: usize, rows: usize) !RaggedArrayBuilder {

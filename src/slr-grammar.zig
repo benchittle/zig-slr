@@ -151,7 +151,13 @@ pub fn Grammar(comptime Variable: type, comptime Terminal: type) type {
             /// Finds the rule containing the given e-NFA state and returns its
             /// ID.
             pub fn ruleIdFromStateId(self: NfaView, state: StateId) RuleId {
-                return @enumFromInt(self.grammar.rules_rhs.findRow(@intFromEnum(state)));
+                for (self.grammar.rules_rhs.data[@intFromEnum(state)..]) |sym_or_rule_id| {
+                    switch (sym_or_rule_id.kind) {
+                        .symbol => continue,
+                        .rule => return sym_or_rule_id.id.rule,
+                    }
+                }
+                unreachable;
             }
 
             /// Returns the first e-NFA state in the given rule.
@@ -168,7 +174,7 @@ pub fn Grammar(comptime Variable: type, comptime Terminal: type) type {
         // Each rhs entry has an extra SymbolOrRuleId at the end so that the
         // size of each rule lines up with the number of e-NFA states in its
         // e-NFA representation. This extra spot is used to store the rule's ID.
-        rules_rhs: utils.RaggedArray(SymbolOrRuleId, true),
+        rules_rhs: utils.RaggedArray(SymbolOrRuleId, false),
         variables: []const Variable,
         terminals: []const Terminal,
 
@@ -283,7 +289,7 @@ pub fn Grammar(comptime Variable: type, comptime Terminal: type) type {
                 std.sort.pdqContext(0, rule_tuples.len, SortContext{ .rules_lhs_ = &rules_lhs, .rules_rhs_ = &rules_rhs });
 
                 // Convert the rhs array of slices to a ragged array.
-                const RaggedArrayBuilder = utils.RaggedArray(SymbolOrRuleId, true).RaggedArrayBuilder;
+                const RaggedArrayBuilder = utils.RaggedArray(SymbolOrRuleId, false).RaggedArrayBuilder;
                 var builder = RaggedArrayBuilder.initWithCapacityComptime(nfa_state_count, rule_tuples.len);
                 for (rules_rhs, 0..) |rhs, rule_idx| {
                     for (rhs) |symbol| {
@@ -991,23 +997,12 @@ test "Grammar.initFromTuples [grammar1.0]" {
 
     const offsets = [_]usize{ 0, 2, 4, 7, 13, 19, 25, 31 };
 
-    const index_to_row_map = [_]usize{
-        0, 0,
-        1, 1,
-        2, 2, 2,
-        3, 3, 3, 3, 3, 3,
-        4, 4, 4, 4, 4, 4,
-        5, 5, 5, 5, 5, 5,
-        6, 6, 6, 6, 6, 6,
-    };
-    // zig fmt: on
-
     const expected_grammar = G{
         .rules_lhs = &rules_lhs,
-        .rules_rhs = utils.RaggedArray(G.SymbolOrRuleId, true){
+        .rules_rhs = utils.RaggedArray(G.SymbolOrRuleId, false){
             .data = &rules_rhs,
             .row_offsets = &offsets,
-            .index_to_row_map = &index_to_row_map,
+            .index_to_row_map = {},
         },
         .variables = &[_]TestVariable{ V("S"), V("wff") },
         .terminals = &[_]TestTerminal{
@@ -1122,28 +1117,12 @@ test "Grammar.initFromTuples [grammar2.2]" {
 
     const offsets = [_]usize{ 0, 2, 4, 8, 10, 14, 16, 20, 24, 26, 29, 33, 35 };
 
-    const index_to_row_map = [_]usize{
-        0, 0,
-        1, 1,
-        2, 2, 2, 2,
-        3, 3,
-        4, 4, 4, 4,
-        5, 5,
-        6, 6, 6, 6,
-        7, 7, 7, 7,
-        8, 8,
-        9, 9, 9,
-        10, 10, 10, 10,
-        11, 11,
-    };
-    // zig fmt: on
-
     const expected_grammar = G{
         .rules_lhs = &rules_lhs,
-        .rules_rhs = utils.RaggedArray(G.SymbolOrRuleId, true){
+        .rules_rhs = utils.RaggedArray(G.SymbolOrRuleId, false){
             .data = &rules_rhs,
             .row_offsets = &offsets,
-            .index_to_row_map = &index_to_row_map,
+            .index_to_row_map = {},
         },
         .variables = &[_]TestVariable{ V("S"), V("wff1"), V("wff2"), V("wff3"), V("wff4"), V("prop") },
         .terminals = &[_]TestTerminal{ .Bicond, .Cond, .Or, .And, .Not, .LParen, .RParen, .Proposition, .End },
